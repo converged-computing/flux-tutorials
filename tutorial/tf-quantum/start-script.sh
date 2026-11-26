@@ -204,11 +204,13 @@ queue-policy = "coschedule"
 # pair that would exceed the budget is rejected at submit rather than admitted
 # and left waiting with a vendor session already open.
 #
-# preempt_after is deliberately absent. Setting it lets the plugin cancel
-# unprotected jobs to make room, and a cancelled job loses its work.
+# preempt is deliberately absent (preempt = 1 enables it; the old
+# preempt_after is gone and the plugin refuses to load with it). Enabled, the
+# plugin cancels unprotected jobs to make room, and a cancelled job loses
+# its work.
 [job-manager]
 plugins = [
-{ load = "/etc/flux/system/jobtap/quantum.so", conf = { vendors = "ibm,braket,mock,ionq", protect_types = "qpu", total_cores = $TOTAL_CORES, reserve_cores = 0, preempt_after = 5 } }
+{ load = "/etc/flux/system/jobtap/quantum.so", conf = { vendors = "ibm,braket,mock,ionq", protect_types = "qpu", total_cores = $TOTAL_CORES, reserve_cores = 0 } }
 ]
 EOF
 sudo mv /tmp/coschedule.toml /etc/flux/system/conf.d/coschedule.toml
