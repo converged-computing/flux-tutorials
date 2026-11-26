@@ -218,7 +218,16 @@ echo "=== reload so the config takes ==="
 sudo systemctl daemon-reload
 sudo systemctl restart flux.service
 sudo systemctl status flux.service
-sleep 5
+
+# The broker's socket is where -Slocal-uri put it, not the compiled-in
+# default, and every client below needs to be told. Then wait for rc1 to
+# finish: the broker is "active" milliseconds before modules are loaded.
+export FLUX_URI=local:///home/ubuntu/run/flux/local
+for _ in $(seq 1 60); do
+    flux module list >/dev/null 2>&1 && break
+    sleep 2
+done
+flux module list >/dev/null 2>&1 || echo "WARNING the broker never answered on $FLUX_URI"
 
 echo "=== verify ==="
 flux module list | grep -E "fluxion|sched" || echo "WARNING fluxion is not loaded"
@@ -239,8 +248,9 @@ sudo chown -R $USER /home/ubuntu
 echo "export LD_LIBRARY_PATH=/opt/amazon/efa/lib:\$LD_LIBRARY_PATH" >> /home/ubuntu/.bashrc
 echo "export PATH=/opt/amazon/openmpi/bin:\$PATH" >> /home/ubuntu/.bashrc
 
-# Not sure why it's not taking my URI request above!
-export FLUX_URI=local:///home/ubuntu/run/flux/local
+# interactive shells need the socket path too (exported for this script
+# right after the broker restart, where the mystery of it "not taking" was
+# simply that it used to be set after the clients that needed it)
 echo "export FLUX_URI=local:///home/ubuntu/run/flux/local" >> /home/ubuntu/.bashrc
 
 # Try librdmacm
