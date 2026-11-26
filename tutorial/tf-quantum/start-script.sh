@@ -243,6 +243,36 @@ echo "=== add vendor devices to the graph, before any job runs ==="
 flux python -m flux_quantum.populate ibm braket mock ionq --qpus 4 \
     || echo "WARNING populate failed, the first quantum submit will be refused"
 
+# sched-fluxion-feasibility keeps its own graph, bootstrapped from a notify
+# stream that never carries grown subgraphs, so populate grows it too through
+# feasibility.add_subgraph (added on the hold branch). On a fluxion that
+# predates the RPC the feasibility copy can never learn the vendor devices
+# and would refuse every quantum pair the scheduler places fine, so remove
+# the module there: the CLI tolerates its absence and the jobtap plugin
+# still does admission.
+if flux module list | grep -q sched-fluxion-feasibility; then
+    flux python - <<'PYEOF'
+import errno
+import sys
+
+import flux
+
+try:
+    flux.Flux().rpc("feasibility.add_subgraph", {"subgraph": ""}).get()
+except OSError as exc:
+    # ENOSYS: no such method, the module is too old. Anything else (EINVAL
+    # for the empty subgraph) proves the method exists.
+    sys.exit(1 if exc.errno == errno.ENOSYS else 0)
+except Exception:
+    sys.exit(0)
+sys.exit(0)
+PYEOF
+    if [ $? -ne 0 ]; then
+        echo "WARNING this fluxion predates feasibility.add_subgraph, removing the module"
+        flux module remove sched-fluxion-feasibility
+    fi
+fi
+
 # Just sanity check we own everything still
 sudo chown -R $USER /home/ubuntu
 
