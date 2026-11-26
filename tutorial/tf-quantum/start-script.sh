@@ -285,6 +285,23 @@ curl -fsSL https://clis.cloud.ibm.com/install/linux | sudo sh
 chmod +x /opt/flux-quantum/examples/qrmi/ibm-run.sh
 ln -sf /opt/flux-quantum/examples/qrmi/ibm-run.sh /usr/local/bin/ibm-run
 
-# install rootless docker and start usernetes 
+# install rootless docker and start usernetes
 # this needs to be run interactively.
 sudo chown -R ubuntu /home/ubuntu
+
+# One line says whether this boot is usable, and names what is not:
+#   grep BOOT-VERDICT /var/log/cloud-init-output.log
+echo "=== boot verdict ==="
+failed=""
+flux module list 2>/dev/null | grep -qE "fluxion|sched" || failed="$failed fluxion"
+flux jobtap list 2>/dev/null | grep -q quantum || failed="$failed jobtap"
+[ "$(flux config get sched-fluxion-qmanager.queue-policy 2>/dev/null)" = "coschedule" ] \
+    || failed="$failed queue-policy"
+flux python -c "import flux.job" 2>/dev/null || failed="$failed flux-python-bindings"
+flux python -c "import flux_quantum.cli" 2>/dev/null || failed="$failed flux_quantum"
+flux python -c "import boto3" 2>/dev/null || failed="$failed boto3"
+if [ -z "$failed" ]; then
+    echo "BOOT-VERDICT: OK"
+else
+    echo "BOOT-VERDICT: FAILED:$failed"
+fi
