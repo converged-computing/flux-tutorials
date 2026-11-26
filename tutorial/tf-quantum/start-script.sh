@@ -152,7 +152,7 @@ sudo mv /tmp/flux.service /lib/systemd/system/flux.service
 
 echo "=== rebuild flux-sched ==="
 sudo rm -rf /opt/flux-sched
-sudo git clone --depth 1 -b add-hold https://github.com/vsoch/flux-sched /opt/flux-sched
+sudo git clone --depth 1 -b hold https://github.com/vsoch/flux-sched /opt/flux-sched
 sudo chown -R ubuntu:ubuntu /opt/flux-sched
 cd /opt/flux-sched
 
