@@ -177,6 +177,19 @@ sudo mkdir -p /etc/flux/system/jobtap
 sudo cp /opt/flux-quantum/flux_quantum/jobtap/quantum.so /etc/flux/system/jobtap/ 2>/dev/null \
     || echo "WARNING no quantum.so to install"
 
+echo "=== python deps, before anything imports flux.job ==="
+# flux-core's python bindings import ply (flux.constraint.parser) and the
+# image's python does not ship it, so without this every flux.job import
+# dies, populate below included
+sudo apt-get install -y -qq python3-ply \
+    || sudo flux python -m pip install --break-system-packages ply
+
+# the braket path of the experiments. --ignore-installed because pip cannot
+# uninstall debian-owned packages (typing_extensions carries no RECORD file)
+sudo flux python -m pip install --break-system-packages --ignore-installed \
+    boto3 amazon-braket-sdk \
+    || echo "WARNING the braket sdk did not install, the braket path will not run"
+
 # cores across the whole instance, which is what a pair is budgeted against
 TOTAL_CORES=$(( $(nproc) * ${desired_size} ))
 echo "=== instance has $TOTAL_CORES cores across ${desired_size} nodes ==="
@@ -235,21 +248,13 @@ sudo sysctl net.ipv4.conf.all.accept_local=1
 sudo mknod /dev/infiniband/rdma_cm c 231 255
 sudo chmod oug+w /dev/infiniband/rdma_cm
 
-# qrmi deps just in case
-sudo -u ubuntu -H flux python -m pip install --user --break-system-packages "qrmi[ibm]"
-flux exec -r all sh -c 'flux python -m pip install --user --break-system-packages "qrmi[ibm]"'
-flux exec -r all flux python -c "import qiskit, qrmi; print(qiskit.__version__)"
-
-# if you need to update while running - this is run as user ubuntu
-# flux exec -r all sh -c 'flux python -m pip install --user --break-system-packages "qrmi[ibm]"'
-# flux exec -r all flux python -c "import qiskit, qrmi; print(qiskit.__version__)"
-
-sudo mkdir -p /opt/quantum-py
-sudo flux python -m pip install --break-system-packages --target /opt/quantum-py "qrmi[ibm]"
-
-# Note this needs python 3.11 or newer
-echo "=== qrmi ==="
-if sudo flux python -m pip install --break-system-packages "qrmi[ibm]"; then
+# qrmi serves only the ibm backend (qiskit + the IBM runtime); braket, ionq
+# and mock need none of it, so a failure here costs exactly one vendor. Every
+# node runs this script, so one local install covers the cluster. It needs
+# python 3.11 or newer, and --ignore-installed because pip cannot uninstall
+# debian-owned packages.
+echo "=== qrmi (the ibm backend only) ==="
+if sudo flux python -m pip install --break-system-packages --ignore-installed "qrmi[ibm]"; then
     flux python -c "
 import qrmi, qiskit
 from qrmi import ResourceType
@@ -257,9 +262,9 @@ print('qrmi ok', qrmi.__file__)
 print('qiskit', qiskit.__version__)
 print('types', [a for a in dir(ResourceType) if not a.startswith(chr(95))])"
 else
-    echo "WARNING qrmi did not install. python is $(flux python -c 'import sys; print(sys.version.split()[0])')"
-    echo "WARNING qrmi needs 3.11 or newer, so the ibm backend will not work here."
-    echo "WARNING the mock vendor is unaffected."
+    echo "WARNING qrmi did not install, so the ibm backend will not work here."
+    echo "WARNING python is $(flux python -c 'import sys; print(sys.version.split()[0])'), 3.11+ is required; otherwise see pip's error above."
+    echo "WARNING braket, ionq and mock are unaffected."
 fi
 
 flux python -c "from flux_quantum.cli import QuantumCLIPlugin; print('flux_quantum ok')"
