@@ -59,8 +59,18 @@ allow-root-owner = true
 
 # Point to resource definition generated with flux-R(1).
 # Uncomment to exclude nodes (e.g. mgmt, login), from eligibility to run jobs.
+#
+# scheduling is the STATIC scheduling graph: the full JGF of nodes, cores and
+# the qdevice vertices, generated below from this same R before the broker
+# restart. fluxion receives it whole through resource.acquire and nothing
+# ever mutates it, which retires the populate step and both of its corruption
+# modes (racing populates; growing the graph under live allocations). The
+# feasibility module bootstraps from notify, which carries this same graph.
+# Do NOT switch to [sched-fluxion-resource] load-file: with load-file set the
+# module never subscribes to resource.acquire, so rank up/down marking stops.
 [resource]
 path = "/etc/flux/system/R"
+scheduling = "/etc/flux/system/scheduling.json"
 
 # Point to shared network certificate generated flux-keygen(1).
 # Define the network endpoints for Flux's tree based overlay network
@@ -186,7 +196,7 @@ sudo cp /opt/flux-quantum/flux_quantum/jobtap/quantum.so /etc/flux/system/jobtap
 echo "=== python deps, before anything imports flux.job ==="
 # flux-core's python bindings import ply (flux.constraint.parser) and the
 # image's python does not ship it, so without this every flux.job import
-# dies, populate below included
+# dies, the scheduling-graph generation below included
 sudo apt-get install -y -qq python3-ply \
     || sudo flux python -m pip install --break-system-packages ply
 
@@ -221,6 +231,18 @@ plugins = [
 EOF
 sudo mv /tmp/coschedule.toml /etc/flux/system/conf.d/coschedule.toml
 
+echo "=== generate the static scheduling graph, before the broker starts ==="
+# The full graph - real nodes and cores from R, plus qdevice_<vendor> -> qpu
+# per vendor - written where [resource] scheduling points. Deterministic from
+# R, so every node generates an identical file and no node waits on another.
+# This replaces populate: the graph is complete before fluxion ever loads,
+# and is never mutated afterwards.
+flux python -m flux_quantum.schedjgf ibm braket mock ionq --qpus 4 \
+    --from-r /etc/flux/system/R --output /tmp/scheduling.json \
+    || echo "WARNING could not generate the scheduling graph; quantum submits will be refused"
+sudo mv /tmp/scheduling.json /etc/flux/system/scheduling.json
+sudo chown ubuntu /etc/flux/system/scheduling.json
+
 echo "=== reload so the config takes ==="
 # See the README.md for commands how to set this manually without systemd
 sudo systemctl daemon-reload
@@ -238,9 +260,8 @@ done
 flux module list >/dev/null 2>&1 || echo "WARNING the broker never answered on $FLUX_URI"
 
 # The broker answering is NOT fluxion being loaded: rc1 loads modules after
-# the broker starts serving, and last boot populate, the verify and the
-# feasibility probe all raced it and lost. The sched modules live on rank 0
-# only, so only wait for them there.
+# the broker starts serving, and one boot had the verify steps race it and
+# lose. The sched modules live on rank 0 only, so only wait for them there.
 if [ "$(flux getattr rank 2>/dev/null)" = "0" ]; then
     for _ in $(seq 1 60); do
         flux module list 2>/dev/null | grep -q sched-fluxion-qmanager && break
@@ -258,49 +279,27 @@ flux jobtap list | grep -q quantum \
 flux config get sched-fluxion-qmanager.queue-policy 2>/dev/null \
     || echo "WARNING could not read back the queue policy"
 
-echo "=== add vendor devices to the graph, before any job runs ==="
-# EVERY node runs this script and populate RPCs to rank 0, so without this
-# guard two populates race one graph: both read it before either writes, both
-# pick the same next vertex id, and the loser's add fails after inserting its
-# vertex and before its containment edge ("error inserting an edge to outedge
-# metadata map"). fluxion does not roll that back, so the graph keeps a
-# qdevice that find reports and the traverser cannot reach, and every scout
-# for it is refused as unsatisfiable. One populate, from rank 0 only.
+echo "=== verify the vendor devices arrived with the scheduling graph ==="
+# There is no populate step: the qdevice vertices are part of the static
+# scheduling graph the broker was configured with above, and fluxion received
+# them through resource.acquire when it loaded. sched-fluxion-feasibility
+# stays LOADED: it bootstraps its own copy from the notify stream, which
+# carries the same initial graph, qdevices included (the old add_subgraph
+# feeding existed only because notify never carries GROWN subgraphs, and
+# nothing grows any more). The fluxion modules live on rank 0 only.
 if [ "$(flux getattr rank 2>/dev/null)" = "0" ]; then
-    flux python -m flux_quantum.populate ibm braket mock ionq --qpus 4 \
-        || echo "WARNING populate failed, the first quantum submit will be refused"
-else
-    echo "  not rank 0, leaving populate to the lead broker"
-fi
-
-# sched-fluxion-feasibility keeps its own graph, bootstrapped from a notify
-# stream that never carries grown subgraphs, so populate grows it too through
-# feasibility.add_subgraph (added on the hold branch). On a fluxion that
-# predates the RPC the feasibility copy can never learn the vendor devices
-# and would refuse every quantum pair the scheduler places fine, so remove
-# the module there: the CLI tolerates its absence and the jobtap plugin
-# still does admission.
-if flux module list | grep -q sched-fluxion-feasibility; then
-    flux python - <<'PYEOF'
-import errno
-import sys
-
+    flux python -c "
 import flux
-
-try:
-    flux.Flux().rpc("feasibility.add_subgraph", {"subgraph": ""}).get()
-except OSError as exc:
-    # ENOSYS: no such method, the module is too old. Anything else (EINVAL
-    # for the empty subgraph) proves the method exists.
-    sys.exit(1 if exc.errno == errno.ENOSYS else 0)
-except Exception:
-    sys.exit(0)
-sys.exit(0)
-PYEOF
-    if [ $? -ne 0 ]; then
-        echo "WARNING this fluxion predates feasibility.add_subgraph, removing the module"
-        flux module remove sched-fluxion-feasibility
-    fi
+from flux_quantum import graph
+g = graph.get_live_graph(flux.Flux())
+orphans = graph.orphaned_vendors(g)
+assert not orphans, 'orphaned qdevices: {}'.format(orphans)
+vendors = graph.vendors_present(g)
+assert {'ibm', 'braket', 'mock', 'ionq'} <= vendors, vendors
+print('  qdevices in the graph:', ' '.join(sorted(vendors)))
+" || echo "WARNING the scheduling graph is missing qdevices; quantum submits will be refused"
+else
+    echo "  not rank 0, the fluxion graph lives on the lead broker"
 fi
 
 # Just sanity check we own everything still
@@ -373,18 +372,19 @@ flux python -c "import flux.job" 2>/dev/null || failed="$failed flux-python-bind
 flux python -c "import flux_quantum.cli" 2>/dev/null || failed="$failed flux_quantum"
 flux python -c "import boto3" 2>/dev/null || failed="$failed boto3"
 # the running fluxion must be the one built THIS boot: the AMI's stale build
-# predates feasibility.add_subgraph, its feasibility graph can never learn
-# the vendor devices, and last boot it passed this verdict silently
+# is detectable by a marker string only the hold branch carries, and a stale
+# build passed this verdict silently once already
 strings /usr/lib/flux/modules/sched-fluxion-feasibility.so 2>/dev/null \
     | grep -q "feasibility.add_subgraph" || failed="$failed fluxion-stale-build"
-# populate must have LASTINGLY succeeded: the vendor devices are in the graph
+# the static scheduling graph took: the vendor devices are in the live graph
 flux python -c "
 import flux
 from flux_quantum import graph
 g = graph.get_live_graph(flux.Flux())
 raise SystemExit(0 if any(n['metadata']['type'] == 'qdevice_braket'
                           for n in g['nodes']) else 1)
-" 2>/dev/null || failed="$failed populate"
+" 2>/dev/null || failed="$failed scheduling-graph"
+[ -s /etc/flux/system/scheduling.json ] || failed="$failed scheduling-json-missing"
 if [ -z "$failed" ]; then
     echo "BOOT-VERDICT: OK"
 else
