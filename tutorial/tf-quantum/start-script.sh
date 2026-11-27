@@ -182,6 +182,12 @@ sudo ldconfig
 rm -rf /opt/flux-quantum
 sudo git clone --depth 1 -b braket-hybrid https://github.com/converged-computing/flux-quantum /opt/flux-quantum
 chown -R ubuntu:ubuntu /opt/flux-quantum
+
+# the campaign lives in its own repo, as a sibling: the runner finds the
+# software checkout (and its example app) at ../flux-quantum
+rm -rf /opt/flux-quantum-experiments
+sudo git clone --depth 1 https://github.com/converged-computing/flux-quantum-experiments /opt/flux-quantum-experiments
+chown -R ubuntu:ubuntu /opt/flux-quantum-experiments
 ln -sfn /opt/flux-quantum/examples/qrmi/ibm-run.sh /usr/local/bin/ibm-run
 
 echo "=== build the jobtap plugin ==="
