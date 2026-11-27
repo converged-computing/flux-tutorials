@@ -156,6 +156,12 @@ sudo git clone --depth 1 -b hold https://github.com/vsoch/flux-sched /opt/flux-s
 sudo chown -R ubuntu:ubuntu /opt/flux-sched
 cd /opt/flux-sched
 
+# a depth-1 clone has no tags, so the git-describe version is a bare hash,
+# PROJECT_VERSION comes out empty, and cmake dies in resource/CMakeLists.txt
+# ("set_target_properties called with incorrect number of arguments"). The
+# escape hatch CMakeLists documents is a flux-sched.ver file.
+echo "0.60.0" > flux-sched.ver
+
 # no prefix on purpose, cmake forces it to flux-core's prefix
 cmake -B build                                                    # watch for "using /usr"
 make -C build -j"$(nproc)"                                        # no >/dev/null
@@ -230,6 +236,19 @@ for _ in $(seq 1 60); do
     sleep 2
 done
 flux module list >/dev/null 2>&1 || echo "WARNING the broker never answered on $FLUX_URI"
+
+# The broker answering is NOT fluxion being loaded: rc1 loads modules after
+# the broker starts serving, and last boot populate, the verify and the
+# feasibility probe all raced it and lost. The sched modules live on rank 0
+# only, so only wait for them there.
+if [ "$(flux getattr rank 2>/dev/null)" = "0" ]; then
+    for _ in $(seq 1 60); do
+        flux module list 2>/dev/null | grep -q sched-fluxion-qmanager && break
+        sleep 2
+    done
+    flux module list 2>/dev/null | grep -q sched-fluxion-qmanager \
+        || echo "WARNING fluxion never finished loading"
+fi
 
 echo "=== verify ==="
 flux module list | grep -E "fluxion|sched" || echo "WARNING fluxion is not loaded"
@@ -342,6 +361,19 @@ flux jobtap list 2>/dev/null | grep -q quantum || failed="$failed jobtap"
 flux python -c "import flux.job" 2>/dev/null || failed="$failed flux-python-bindings"
 flux python -c "import flux_quantum.cli" 2>/dev/null || failed="$failed flux_quantum"
 flux python -c "import boto3" 2>/dev/null || failed="$failed boto3"
+# the running fluxion must be the one built THIS boot: the AMI's stale build
+# predates feasibility.add_subgraph, its feasibility graph can never learn
+# the vendor devices, and last boot it passed this verdict silently
+strings /usr/lib/flux/modules/sched-fluxion-feasibility.so 2>/dev/null \
+    | grep -q "feasibility.add_subgraph" || failed="$failed fluxion-stale-build"
+# populate must have LASTINGLY succeeded: the vendor devices are in the graph
+flux python -c "
+import flux
+from flux_quantum import graph
+g = graph.get_live_graph(flux.Flux())
+raise SystemExit(0 if any(n['metadata']['type'] == 'qdevice_braket'
+                          for n in g['nodes']) else 1)
+" 2>/dev/null || failed="$failed populate"
 if [ -z "$failed" ]; then
     echo "BOOT-VERDICT: OK"
 else
