@@ -259,8 +259,19 @@ flux config get sched-fluxion-qmanager.queue-policy 2>/dev/null \
     || echo "WARNING could not read back the queue policy"
 
 echo "=== add vendor devices to the graph, before any job runs ==="
-flux python -m flux_quantum.populate ibm braket mock ionq --qpus 4 \
-    || echo "WARNING populate failed, the first quantum submit will be refused"
+# EVERY node runs this script and populate RPCs to rank 0, so without this
+# guard two populates race one graph: both read it before either writes, both
+# pick the same next vertex id, and the loser's add fails after inserting its
+# vertex and before its containment edge ("error inserting an edge to outedge
+# metadata map"). fluxion does not roll that back, so the graph keeps a
+# qdevice that find reports and the traverser cannot reach, and every scout
+# for it is refused as unsatisfiable. One populate, from rank 0 only.
+if [ "$(flux getattr rank 2>/dev/null)" = "0" ]; then
+    flux python -m flux_quantum.populate ibm braket mock ionq --qpus 4 \
+        || echo "WARNING populate failed, the first quantum submit will be refused"
+else
+    echo "  not rank 0, leaving populate to the lead broker"
+fi
 
 # sched-fluxion-feasibility keeps its own graph, bootstrapped from a notify
 # stream that never carries grown subgraphs, so populate grows it too through
